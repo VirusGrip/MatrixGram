@@ -42,6 +42,16 @@ pub(crate) fn media_cache_request(source: &MediaSource) -> Result<MediaRequestPa
     rename_all_fields = "camelCase"
 )]
 pub enum Operation {
+    ReadState {
+        room_id: String,
+        #[serde(default)]
+        users: Vec<String>,
+    },
+    ReactionPage {
+        room_id: String,
+        event_id: String,
+        from: Option<String>,
+    },
     Pinned {
         room_id: String,
     },
@@ -220,6 +230,12 @@ fn power_number(value: matrix_sdk::ruma::events::room::power_levels::UserPowerLe
 impl Account {
     pub async fn operation(&self, operation: Operation) -> Result<Value> {
         match operation {
+            Operation::ReadState { room_id, users } => self.read_state(&room_id, users).await,
+            Operation::ReactionPage {
+                room_id,
+                event_id,
+                from,
+            } => self.reaction_page(&room_id, &event_id, from).await,
             Operation::Pinned { room_id } => Ok(json!(
                 self.room(&room_id)?
                     .load_pinned_events()

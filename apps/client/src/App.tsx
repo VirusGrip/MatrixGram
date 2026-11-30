@@ -19,6 +19,9 @@ import { useMessagePress } from './useMessagePress';
 import {PollView,PollService} from './PollView';
 import {EmojiPanel} from './EmojiPanel';
 import {PinnedBar} from './PinnedBar';
+import {MessageAudience} from './MessageAudience';
+import {readersFor} from './readPositions';
+import {savedViewport,rememberViewport} from './chatViewport';
 import { Accounts } from './Accounts';
 import {TransferService,OutgoingFiles,enqueueFiles} from './Transfers';
 import {AttachedFiles,attachFiles,takeAttachments,takeSharedText,useAttachments} from './Attachments';
@@ -72,7 +75,7 @@ function Login({ loading }: { loading: boolean }) {
       <p className="login-note"><KeyRound size={17}/>Зашифрованные комнаты можно открыть после входа.<br/>Восстановление ключей необязательно.</p>
       {!loading && nativeAvailable() && <Accounts savedOnly/>}
     </section>
-    <footer>MatrixGram · 0.5.12 · ранняя версия</footer>
+    <footer>MatrixGram · 0.5.13 · ранняя версия</footer>
   </main>;
 }
 
@@ -129,6 +132,8 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   const messagePress = useMessagePress();
   const session = useStore(s => s.session)!;
   const raw = useStore(s => s.events[room.id]);
+  const positions=useStore(s=>s.readPositions[room.id]);
+  const [audience,setAudience]=useState<{message:Message;mode:'read'|'reactions';emoji?:string}|null>(null);
   const messages = useMemo(() => cachedTimeline(raw ?? emptyEvents), [raw]);
   const allPending = useStore(s => s.pending);
   const pending = allPending.filter(p => p.roomId === room.id);
@@ -179,8 +184,13 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   useEffect(() => { if (!typists?.users.length) return; setClock(Date.now()); const timer = setInterval(() => setClock(Date.now()), 2000); return () => clearInterval(timer); }, [typists]);
   const messagesById = useMemo(() => new Map(messages.map(message => [message.id, message])), [messages]);
   const membersById = useMemo(() => new Map(Object.entries(profiles ?? {})), [profiles]);
-  const readThrough = useMemo(() => { let latest = 0; for (const [id, users] of Object.entries(receipts ?? {})) if (users.some(user => user !== session.userId)) latest = Math.max(latest, messagesById.get(id)?.ts ?? 0); return latest; }, [receipts, messagesById, session.userId]);
-  const draftReady = useRef(false), draftBody = useRef(''), editing = useRef(false), scroll = useRef<HTMLDivElement>(null), stick = useRef(true), initialScroll = useRef(true), typingAt = useRef(0);
+  const saved=useRef(savedViewport(session,room.id)),restoring=useRef(!!saved.current&&!saved.current.bottom),userScrollUntil=useRef(0);
+  const draftReady = useRef(false), draftBody = useRef(''), editing = useRef(false), scroll = useRef<HTMLDivElement>(null), stick = useRef(saved.current?.bottom??true), initialScroll = useRef(true), typingAt = useRef(0);
+  const receiptSignature=JSON.stringify(receipts??{});
+  useLayoutEffect(()=>()=>{if(scroll.current&&!restoring.current)rememberViewport(session,room.id,scroll.current,stick.current);},[room.id,session]);
+  const lastReadSent=useRef('');
+  function markVisibleRead(){const last=messages.at(-1);if(last&&stick.current&&document.visibilityState==='visible'&&document.hasFocus()&&lastReadSent.current!==last.id){lastReadSent.current=last.id;void api.read(room.id,last.id).catch(()=>{lastReadSent.current='';});}}
+  function onTimelineScroll(){const el=scroll.current;if(!el)return;if(Date.now()<userScrollUntil.current){stick.current=el.scrollHeight-el.scrollTop-el.clientHeight<120;initialScroll.current=false;restoring.current=false;markVisibleRead();}if(!restoring.current)rememberViewport(session,room.id,el,stick.current);}
   draftBody.current = body; editing.current = edit !== null;
   useEffect(() => registerUpdatePreparation(async () => { if (draftReady.current && !editing.current) await api.saveDraft(room.id, draftBody.current); }), [room.id]);
   const filtered = useMemo(() => messages.filter(m => !find || m.body.toLocaleLowerCase().includes(find.toLocaleLowerCase())), [messages, find]);
@@ -191,6 +201,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   const e2eeEnabled = useStore(s => s.encryption.enabled);
   const blocked = room.encryption === 'encrypted' && !e2eeEnabled;
   const chatConnection = useStore(s => s.connection);
+  useEffect(()=>{if(!blocked&&chatConnection==='online')void useStore.getState().refreshReads(room.id).catch(()=>{});},[room.id,session,receiptSignature,blocked,chatConnection]);
   useEffect(() => {
     if (chatConnection === 'online' && !blocked && room.membership === 'joined') void useStore.getState().load(room.id).catch(e => useStore.getState().setError(e));
   }, [chatConnection, blocked, room.id, room.membership]);
@@ -225,16 +236,17 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   useLayoutEffect(() => {
     if (focusMessage.current) {
       const index = filtered.findIndex(message => message.id === focusMessage.current);
-      if (index >= 0) { stick.current = false; initialScroll.current = false; focusMessage.current = null; requestAnimationFrame(() => rows.scrollToIndex(index, { align: 'center' })); return; }
+      if (index >= 0) { restoring.current=false;stick.current = false; initialScroll.current = false; focusMessage.current = null; requestAnimationFrame(() => rows.scrollToIndex(index, { align: 'center' })); return; }
     }
+    if(restoring.current&&saved.current){const position=saved.current,index=filtered.findIndex(m=>m.id===position.id);if(index<0){if(loading)return;restoring.current=false;stick.current=true;}else{rows.scrollToIndex(index,{align:'start'});let frame=0,attempt=0;const finish=()=>{const el=scroll.current;const anchor=el?[...el.querySelectorAll<HTMLElement>('[data-event-id]')].find(row=>row.dataset.eventId===position.id):undefined;if(el&&anchor){el.scrollTop+=anchor.getBoundingClientRect().top-el.getBoundingClientRect().top-position.offset;restoring.current=false;initialScroll.current=false;}else if(++attempt<5)frame=requestAnimationFrame(finish);};frame=requestAnimationFrame(finish);return()=>cancelAnimationFrame(frame);}}
     if (!filtered.length || (!stick.current && !initialScroll.current)) return;
     const frame = requestAnimationFrame(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight; });
     initialScroll.current = false;
     return () => cancelAnimationFrame(frame);
-  }, [filtered.length, totalSize, listOffset, pending.length]);
+  }, [filtered, totalSize, listOffset, pending.length,loading]);
   useEffect(() => {
-    const last = messages.at(-1);
-    if (!blocked && last && stick.current && document.visibilityState === 'visible') void api.read(room.id, last.id).catch(() => {});
+    if(!blocked)markVisibleRead();
+    const focus=()=>{if(!blocked)markVisibleRead();};window.addEventListener('focus',focus);document.addEventListener('visibilitychange',focus);return()=>{window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',focus);};
   }, [room.id, messages, blocked]);
   async function older() {
     if (loading) return;
@@ -280,7 +292,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
     {selecting && <div className="selection-toolbar" role="toolbar" aria-label="Выбранные сообщения"><strong>Выбрано: {selectedMessages.length} / 100</strong><button className="text-button" aria-label="Выделить загруженные" onClick={() => setSelected(new Set(eligible.slice(0,100).map(message => message.id)))}><CheckCheck size={17}/><span>Выделить загруженные</span></button><button className="text-button" aria-label="Переслать выбранные" disabled={!selectedMessages.length} onClick={() => setForward(selectedMessages)}><Forward size={17}/><span>Переслать выбранные</span></button><button className="icon-button" aria-label="Отменить выделение" onClick={clearSelection}><X size={19}/></button></div>}
     {searchOpen && <div className="chat-search"><Search size={17}/><input autoFocus placeholder="Поиск в загруженной истории" value={find} onChange={e => setFind(e.target.value)}/>{room.encryption !== 'encrypted' && <button className="text-button" disabled={find.trim().length < 2} onClick={() => setServerSearch(true)}>Вся история</button>}<button className="icon-button" aria-label="Закрыть поиск" onClick={() => { setSearchOpen(false); setFind(''); }}><X size={18}/></button></div>}
     {room.membership === 'invited' ? <div className="chat-state"><Users size={42}/><h2>Приглашение в комнату</h2><p>{room.name}</p>{room.inviter && <p>{userTitle(room.inviter.userId, room.inviter.name, contactNames)} приглашает вас</p>}<button className="primary" disabled={inviteBusy} onClick={() => { void respondToInvite(true); }}>Вступить</button><button className="text-button" disabled={inviteBusy} onClick={() => { void respondToInvite(false); }}>Отклонить приглашение</button></div> : blocked ? <div className="chat-state"><LockKeyhole size={44}/><h2>Зашифрованная комната</h2><p>Откройте доступные сообщения сейчас.<br/>Ключи для старой истории можно подключить позже.</p><button className="primary" onClick={openEncryption}>Открыть зашифрованные комнаты</button></div> : <>
-      <div className="timeline" ref={scroll} onScroll={() => { const el = scroll.current; if (el) stick.current = el.scrollHeight - el.scrollTop - el.clientHeight < 120; }} aria-label="Сообщения">
+      <div className="timeline" ref={scroll} onWheel={()=>{userScrollUntil.current=Date.now()+1000;}} onTouchStart={()=>{userScrollUntil.current=Date.now()+1000;}} onPointerDown={()=>{userScrollUntil.current=Date.now()+1000;}} onKeyDown={()=>{userScrollUntil.current=Date.now()+1000;}} onScroll={onTimelineScroll} aria-label="Сообщения">
         <div className="timeline-content">
         <div className="history-control"><button className="text-button" disabled={loading || cursor === null} onClick={() => { void older(); }}>{loading ? 'Загружаем историю…' : cursor === null ? 'Начало доступной истории' : 'Загрузить более ранние'}</button></div>
         {!messages.length && !loading && <div className="chat-state small-state"><MessageCircle size={38}/><p>Начните разговор</p></div>}
@@ -292,7 +304,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
             const joinsNext = sameMessageGroup(message, filtered[row.index + 1]);
             const member = membersById.get(message.sender);
             const sender = userTitle(message.sender, (mine ? ownProfile?.displayName : undefined) || member?.name || 'Участник', contactNames);
-            return <div ref={rows.measureElement} data-index={row.index} key={message.id} className={`message-slot ${joinsPrevious ? 'group-continuation' : 'group-start'}`} style={{ transform: `translateY(${row.start - listOffset}px)` }}>
+            return <div ref={rows.measureElement} data-index={row.index} data-event-id={message.id} key={message.id} className={`message-slot ${joinsPrevious ? 'group-continuation' : 'group-start'}`} style={{ transform: `translateY(${row.start - listOffset}px)` }}>
               {(!previous || date(previous.ts) !== date(message.ts)) && <div className="date-divider"><span>{date(message.ts)}</span></div>}
               <div className={`message-row ${selected.has(message.id) ? 'selected-message' : ''} ${mine ? 'outgoing' : 'incoming'} ${joinsNext ? '' : 'group-end'}`}>
               <input hidden={!selecting} className="select-message" type="checkbox" aria-label={`Выбрать: ${message.body.slice(0,70)}`} checked={selected.has(message.id)} disabled={message.deleted || message.encrypted || (!selected.has(message.id) && selected.size >= 100)} onChange={() => selectMessage(message)}/>
@@ -302,8 +314,8 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
                 {message.replyTo && <blockquote>{messagesById.get(message.replyTo)?.body ?? 'Ответ на более раннее сообщение'}</blockquote>}
                 {message.poll && <PollView roomId={room.id} message={message}/>}
                 {message.attachment && <MediaView attachment={message.attachment}/>}
-                <div className="message-body"><div className="message-text">{!message.poll&&(!message.attachment||message.attachment.caption)&&<FormattedText html={message.formattedBody} fallback={message.attachment?.caption??message.body} onMention={setPerson}/>}</div><span className="message-meta">{message.edited && 'изменено · '}{time(message.ts)}{mine && (readThrough >= message.ts ? <CheckCheck size={14} aria-label="Прочитано"/> : <Check size={14} aria-label="Отправлено на сервер"/>)}</span></div>
-                {message.reactions.length > 0 && <div className="reactions">{message.reactions.map(r => <span key={r.key}>{r.key} {r.count}</span>)}</div>}
+                <div className="message-body"><div className="message-text">{!message.poll&&(!message.attachment||message.attachment.caption)&&<FormattedText html={message.formattedBody} fallback={message.attachment?.caption??message.body} onMention={setPerson}/>}</div><span className="message-meta">{message.edited && 'изменено · '}{time(message.ts)}{mine && <button className="read-status" aria-label="Кто прочитал сообщение" onClick={()=>setAudience({message,mode:'read'})}>{readersFor(message,positions??{}).some(user=>user!==session.userId)?<CheckCheck size={14} aria-label="Прочитано"/>:<Check size={14} aria-label="Отправлено на сервер"/>}</button>}</span></div>
+                {message.reactions.length > 0 && <div className="reactions">{message.reactions.map(r => <button key={r.key} aria-label={`Кто поставил ${r.key}`} onClick={()=>setAudience({message,mode:'reactions',emoji:r.key})}>{r.key} {r.count}</button>)}</div>}
                 {!selecting && !message.deleted && !message.encrypted && <><div className="message-actions">
                   <button title="Ответить" aria-label="Ответить" onClick={() => { setReply(message); setEdit(null); }}><Reply size={15}/></button>
                   <button title="Реакция 👍" aria-label="Реакция 👍" onClick={() => { void api.react(room.id, message.id, '👍').catch(e => useStore.getState().setError(e)); }}>👍</button>
@@ -342,6 +354,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
     {deleting && <Modal title="Удалить сообщение?" close={() => setDeleting(null)}><p>Сообщение будет удалено для участников комнаты через Matrix.</p><div className="modal-actions"><button className="text-button" onClick={() => setDeleting(null)}>Отмена</button><button className="danger" onClick={() => { void api.redact(room.id, deleting.id).then(() => setDeleting(null)).catch(e => useStore.getState().setError(e)); }}>Удалить</button></div></Modal>}
     {forward && <ForwardDialog messages={forward} sourceRoom={room.id} close={() => setForward(null)} completed={clearSelection}/>}
     {person && <PersonProfile userId={person} close={() => setPerson('')}/>}
+    {audience&&<MessageAudience roomId={room.id} {...audience} close={()=>setAudience(null)} profile={id=>{setAudience(null);setPerson(id);}}/>}
     {serverSearch && <HistorySearch room={room} initial={find} close={() => setServerSearch(false)} locate={event => { focusMessage.current = event.event_id; setHighlight(event.event_id); setFind(''); useStore.setState(s => ({ events: { ...s.events, [room.id]: mergeEvents(s.events[room.id] ?? [], [event]) } })); }}/>}
     {context && <MessageMenu target={context} close={()=>setContext(null)} react={value=>{void api.react(room.id,context.message.id,value).then(()=>setContext(null)).catch(e=>useStore.getState().setError(e));}}>
       {!context.message.deleted && !context.message.encrypted && <>
@@ -355,7 +368,8 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
         </>}
         <button role="menuitem" onClick={()=>{setSelecting(true);selectMessage(context.message);setContext(null);}}><CircleCheck size={18}/>{selected.has(context.message.id)?'Снять выделение':'Выделить сообщение'}</button>
       </>}
-      <button role="menuitem" onClick={()=>{void api.op<string[]>('readBy',{roomId:room.id,eventId:context.message.id}).then(users=>{setContext(null);window.alert(users.length?`Прочитали:\n${users.join('\n')}`:'Отметок прочтения пока нет');}).catch(e=>useStore.getState().setError(e));}}><CheckCheck size={18}/>Кто прочитал</button>
+      <button role="menuitem" onClick={()=>{setAudience({message:context.message,mode:'read'});setContext(null);}}><CheckCheck size={18}/>Кто прочитал</button>
+      <button role="menuitem" onClick={()=>{setAudience({message:context.message,mode:'reactions'});setContext(null);}}>Реакции</button>
     </MessageMenu>}
 
   </section>;

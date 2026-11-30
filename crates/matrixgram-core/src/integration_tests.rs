@@ -122,6 +122,61 @@ struct Fixture {
     _dir: tempfile::TempDir,
 }
 
+#[tokio::test]
+async fn activity_restores_public_receipts_and_pages_reactions_without_using_receipt_clock() {
+    use crate::operations::Operation;
+    let f = fixture(false).await;
+    unencrypted_state(&f.server).await;
+    let mut sync = sync_response(false);
+    sync["next_batch"] = json!("receipts");
+    sync["rooms"]["join"]["!test:example.org"]["state"]["events"].as_array_mut().unwrap().push(json!({"type":"m.room.member","state_key":"@bob:example.org","sender":"@bob:example.org","event_id":"$bob","origin_server_ts":5,"content":{"membership":"join","displayname":"Борис"}}));
+    sync["rooms"]["join"]["!test:example.org"]["ephemeral"] = json!({"events":[{"type":"m.receipt","content":{"$outside":{"m.read":{"@bob:example.org":{"ts":999999}}},"$private":{"m.read.private":{"@bob:example.org":{"ts":999999}}}}}]});
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(sync))
+        .with_priority(1)
+        .mount(&f.server)
+        .await;
+    Mock::given(method("GET")).and(path_regex(r"/_matrix/client/v3/rooms/.*/event/.*outside.*"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id":"$outside","room_id":"!test:example.org","sender":"@bob:example.org","type":"m.room.message","origin_server_ts":3000,"content":{"msgtype":"m.text","body":"newer"}}))).expect(1).mount(&f.server).await;
+    f.account.sync_once().await.unwrap();
+    for _ in 0..2 {
+        let state = f
+            .account
+            .operation(Operation::ReadState {
+                room_id: "!test:example.org".into(),
+                users: vec![],
+            })
+            .await
+            .unwrap();
+        let positions = state["positions"].as_array().unwrap();
+        assert!(positions.iter().any(|p| p["userId"] == "@bob:example.org"
+            && p["eventId"] == "$outside"
+            && p["eventTs"] == 3000));
+        assert!(!positions.iter().any(|p| p["eventId"] == "$private"));
+        assert!(
+            state["profiles"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|p| p["name"] == "Борис")
+        );
+    }
+    Mock::given(method("GET")).and(path_regex(r"/_matrix/client/v1/rooms/.*/relations/.*/m.annotation$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"chunk":[{"event_id":"$reaction","room_id":"!test:example.org","sender":"@bob:example.org","type":"m.reaction","origin_server_ts":4000,"content":{"m.relates_to":{"rel_type":"m.annotation","event_id":"$hello","key":"❤️"}}}],"next_batch":"more"}))).mount(&f.server).await;
+    let page = f
+        .account
+        .operation(Operation::ReactionPage {
+            room_id: "!test:example.org".into(),
+            event_id: "$hello".into(),
+            from: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(page["next"], "more");
+    assert_eq!(page["events"][0]["sender"], "@bob:example.org");
+}
+
 #[cfg(windows)]
 #[tokio::test]
 async fn protected_history_and_latest_rooms_restore_before_first_sync() {

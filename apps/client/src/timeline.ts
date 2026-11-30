@@ -46,6 +46,7 @@ export function projectTimeline(events: MatrixEvent[]): Message[] {
       encrypted, deleted: redacted.has(event.event_id), edited: false,
       replyTo: text(object(rel['m.in_reply_to']).event_id) || undefined,
       reactions: [],
+      threadId:rel.rel_type==='m.thread'?text(rel.event_id):undefined,
       formattedBody: c.format === 'org.matrix.custom.html' ? text(c.formatted_body) : undefined,
       attachment: !redacted.has(event.event_id) && ['m.image','m.video','m.audio','m.file'].includes(text(c.msgtype)) && (c.url || c.file) ? {
         caption: text(c.filename) && text(c.body) !== text(c.filename) ? text(c.body) : undefined,
