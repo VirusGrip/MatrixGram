@@ -1,3 +1,9 @@
+# Проверки 0.5.13
+
+Пять целевых локальных проверок: 2 unit (границы чтения, неизвестные/старые receipt IDs, thread isolation, дубликаты и redaction реакций); 2 browser (новые сообщения после resize/переключения, якорь просмотра, поздняя квитанция, списки читателей и пагинация реакций); 1 native SDK integration (receipt store, публичность, event timestamp вместо receipt clock, кеш и relations). Они прошли. Frontend build, workspace check/Clippy, fmt и policy прошли. Песочница запретила loopback-сокеты, поэтому целевые native/browser проверки повторены с разрешением локального доступа. Полные локальные тесты и нагрузки не повторялись.
+
+[Основной CI](https://github.com/VirusGrip/MatrixGram/actions/runs/46358457392) и [release CI](https://github.com/VirusGrip/MatrixGram/actions/runs/46358476313) прошли. [Отчёт пакетов](build-0.5.13.json). Реальная переписка с Element, установленная Windows и физический Android отдельно не проверены.
+
 # Проверки 0.5.12
 
 Три целевых browser-сценария: закрепы/переход за пределы страницы/state-only removal; локальный полный emoji picker/русский поиск/вставка в курсор/закрытие снаружи и кнопкой без закрытия после вставки; увеличение фото кнопками/колесом/перемещением/pinch. Они прошли. Расширены существующая native state-only проверка закрепов и unit RGBA-счётчика; они прошли. Frontend build, workspace check/Clippy, fmt и policy прошли. Повторные локальные полные тесты и нагрузки не запускались.
