@@ -4,6 +4,7 @@ pub mod file_transfer;
 #[cfg(test)]
 mod integration_tests;
 mod local_history;
+mod message_activity;
 pub mod models;
 pub mod operations;
 pub mod policy;
@@ -62,6 +63,7 @@ pub struct Account {
     direct_lock: tokio::sync::Mutex<()>,
     draft_lock: std::sync::Mutex<()>,
     page_cache_lock: std::sync::Mutex<()>,
+    receipt_times: std::sync::Mutex<std::collections::BTreeMap<String, u64>>,
     has_synced: AtomicBool,
     store_path: PathBuf,
 }
@@ -224,6 +226,7 @@ impl Account {
             direct_lock: tokio::sync::Mutex::new(()),
             draft_lock: std::sync::Mutex::new(()),
             page_cache_lock: std::sync::Mutex::new(()),
+            receipt_times: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             has_synced: AtomicBool::new(false),
             store_path,
         })

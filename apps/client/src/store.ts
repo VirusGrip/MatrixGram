@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { api } from './api';
 import { mergeEvents } from './timeline';
+import {mergePositions,type ReadPosition} from './readPositions';
 import { contactKey, readContactNames, type ContactNames } from './contacts';
 import type { MatrixEvent, RoomSummary, SessionInfo, Update, PendingMessage, EncryptionStatus, ChatFolder, SenderProfile, TimelinePage, Profile } from './models';
 
@@ -12,6 +13,8 @@ interface Store {
   encryption: EncryptionStatus; folders: ChatFolder[];
   typing: Record<string, { users: string[]; expires: number }>;
   receipts: Record<string, Record<string, string[]>>;
+  readPositions:Record<string,Record<string,ReadPosition>>;
+  refreshReads:(roomId:string)=>Promise<void>;
   contactNames: ContactNames;
   setContactName: (userId: string, name: string) => void;
   loadFeatures: () => Promise<void>;
@@ -24,23 +27,31 @@ interface Store {
   send: (roomId: string, body: string, replyTo?: string, txn?: string) => Promise<boolean>;
   clear: () => void;
 }
-const empty = { session: null, ownProfile: null, rooms: [], activeRoom: null, events: {}, cursors: {}, profiles: {}, canSend: {}, pending: [], connection: 'connecting', error: null, encryption: { enabled: false, backupReady: false }, folders: [], typing: {}, receipts: {} };
+const empty = { session: null, ownProfile: null, rooms: [], activeRoom: null, events: {}, cursors: {}, profiles: {}, canSend: {}, pending: [], connection: 'connecting', error: null, encryption: { enabled: false, backupReady: false }, folders: [], typing: {}, receipts: {},readPositions:{} };
+const readRequests=new WeakMap<SessionInfo,Map<string,Promise<void>>>();
 const historyRequests = new WeakMap<SessionInfo, Map<string, { promise: Promise<void>; encryption: EncryptionStatus }>>();
 const cacheRequests = new WeakMap<SessionInfo, Map<string, { promise: Promise<void>; encryption: EncryptionStatus }>>();
 const loadedPages = new WeakMap<SessionInfo, Map<string, { at: number; encryption: EncryptionStatus }>>();
 function pageState(state: Store, pages: TimelinePage[]) {
-  const events = { ...state.events }, profiles = { ...state.profiles }, canSend = { ...state.canSend };
+  const events = { ...state.events }, profiles = { ...state.profiles }, canSend = { ...state.canSend },readPositions={...state.readPositions};
   for (const page of pages) {
     if (page.events.length) events[page.roomId] = mergeEvents(events[page.roomId] ?? [], page.events);
     else events[page.roomId] ??= [];
     if (page.profiles?.length) profiles[page.roomId] = { ...profiles[page.roomId], ...Object.fromEntries(page.profiles.map(profile => [profile.userId, profile])) };
     if (page.canSend !== undefined) canSend[page.roomId] = page.canSend;
+    readPositions[page.roomId]=mergePositions(readPositions[page.roomId]??{},Object.values(readPositions[page.roomId]??{}),events[page.roomId]);
   }
-  return { events, profiles, canSend };
+  return { events, profiles, canSend,readPositions };
 }
 export const useStore = create<Store>((set, get) => ({
   ...empty, contactNames: {},
-  setSession: session => set({ session, ownProfile: null, contactNames: session ? readContactNames(session) : {} }),
+  setSession: session => set({ session, ownProfile: null,readPositions:{}, contactNames: session ? readContactNames(session) : {} }),
+  refreshReads:roomId=>{
+    const session=get().session;if(!session)return Promise.resolve();let requests=readRequests.get(session);if(!requests){requests=new Map();readRequests.set(session,requests);}const existing=requests.get(roomId);if(existing)return existing;
+    const signature=JSON.stringify(get().receipts[roomId]??{});
+    const task=(async()=>{const users=[...new Set(Object.values(get().receipts[roomId]??{}).flat())].slice(0,2000);const result=await api.op<{positions:ReadPosition[];profiles:SenderProfile[]}>('readState',{roomId,users});if(get().session!==session||!result||!Array.isArray(result.positions))return;set(s=>({readPositions:{...s.readPositions,[roomId]:mergePositions(s.readPositions[roomId]??{},result.positions,s.events[roomId]??[])},profiles:{...s.profiles,[roomId]:{...s.profiles[roomId],...Object.fromEntries((result.profiles??[]).map(p=>[p.userId,p]))}}}));})();
+    requests.set(roomId,task);const done=()=>{if(requests!.get(roomId)===task)requests!.delete(roomId);if(get().session===session&&get().connection==='online'&&JSON.stringify(get().receipts[roomId]??{})!==signature)void get().refreshReads(roomId).catch(()=>{});};void task.then(done,done);return task;
+  },
   setContactName: (userId, name) => {
     const session = get().session; if (!session) return;
     if (!/^@[^:]+:.+$/.test(userId)) throw new Error('Некорректный Matrix ID');
@@ -73,6 +84,9 @@ export const useStore = create<Store>((set, get) => ({
           }
         }
         receipts[ephemeral.roomId] = current;
+        const positions:ReadPosition[]=[];
+        for(const [id,value]of Object.entries(ephemeral.content)){const reads=(value as Record<string,Record<string,{thread_id?:string}>>)?.['m.read'];for(const [user,detail]of Object.entries(reads??{}))positions.push({userId:user,eventId:id,thread:detail?.thread_id});}
+        pages.readPositions[ephemeral.roomId]=mergePositions(pages.readPositions[ephemeral.roomId]??{},positions,pages.events[ephemeral.roomId]??[]);
       }
     }
     const pending = state.pending.filter(p => !receivedTxn.has(p.txn) && !(p.eventId && receivedIds.has(p.eventId)));

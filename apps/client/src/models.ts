@@ -24,7 +24,7 @@ export interface DirectoryUser { userId: string; displayName: string }
 export interface UserSearchResult { users: DirectoryUser[]; limited: boolean }
 export interface Message {
   id: string; sender: string; ts: number; body: string; edited: boolean; deleted: boolean;
-  encrypted: boolean; replyTo?: string; reactions: { key: string; count: number }[];
+  encrypted: boolean; replyTo?: string; threadId?:string; reactions: { key: string; count: number }[];
   formattedBody?: string;
   attachment?: Attachment;
   poll?: import('./polls').Poll;

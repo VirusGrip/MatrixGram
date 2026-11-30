@@ -13,3 +13,9 @@
 .image-viewport:active { cursor:grabbing; }
 .image-viewport img { width:100%;height:100%;object-fit:contain;user-select:none;pointer-events:none;transform-origin:center; }
 .image-viewer > button { display:flex;gap:8px;align-items:center;margin:8px auto 0; }
+.read-status { display:inline-flex;align-items:center;padding:2px;color:inherit;vertical-align:middle; }
+.reactions button { font-size:12px;border-radius:10px;padding:2px 8px;background:var(--quote);color:var(--accent);min-height:28px; }
+.audience-list { max-height:55dvh;overflow:auto; }
+.audience-person { display:flex;align-items:center;gap:10px;min-height:52px;width:100%;padding:6px;text-align:left; }
+.audience-person > span:not(.avatar) { flex:1;min-width:0;overflow-wrap:anywhere;font-size:14px; }
+.audience-person small { display:block;color:var(--muted);font-size:11px;margin-top:3px; }
