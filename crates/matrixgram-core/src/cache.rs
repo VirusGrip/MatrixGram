@@ -74,7 +74,11 @@ impl Cache {
         {
             let mut insert = tx.prepare_cached("INSERT INTO rooms(id,data) VALUES(?1,?2)")?;
             for room in rooms {
-                insert.execute(params![room.id, serde_json::to_string(room)?])?;
+                let mut public = room.clone();
+                if public.encryption == "encrypted" {
+                    public.last_body = None;
+                }
+                insert.execute(params![room.id, serde_json::to_string(&public)?])?;
             }
         }
         tx.commit()?;

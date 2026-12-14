@@ -62,7 +62,8 @@ pub struct Account {
     e2ee_enabled: AtomicBool,
     direct_lock: tokio::sync::Mutex<()>,
     draft_lock: std::sync::Mutex<()>,
-    page_cache_lock: std::sync::Mutex<()>,
+    page_cache_lock: std::sync::Mutex<local_history::PreviewIndex>,
+    rooms_lock: tokio::sync::Mutex<()>,
     receipt_times: std::sync::Mutex<std::collections::BTreeMap<String, u64>>,
     has_synced: AtomicBool,
     store_path: PathBuf,
@@ -225,7 +226,8 @@ impl Account {
             e2ee_enabled,
             direct_lock: tokio::sync::Mutex::new(()),
             draft_lock: std::sync::Mutex::new(()),
-            page_cache_lock: std::sync::Mutex::new(()),
+            page_cache_lock: std::sync::Mutex::new(local_history::PreviewIndex::open(&store_path)),
+            rooms_lock: tokio::sync::Mutex::new(()),
             receipt_times: std::sync::Mutex::new(std::collections::BTreeMap::new()),
             has_synced: AtomicBool::new(false),
             store_path,
@@ -279,9 +281,11 @@ impl Account {
     }
 
     pub async fn rooms(&self) -> Result<Vec<RoomSummary>> {
+        let _guard = self.rooms_lock.lock().await;
         if !self.has_synced.load(Ordering::Acquire) {
-            let cached = self.cache.rooms()?;
+            let mut cached = self.cache.rooms()?;
             if !cached.is_empty() {
+                self.apply_previews(&mut cached);
                 return Ok(cached);
             }
         }
@@ -296,7 +300,7 @@ impl Account {
                 _ => "unknown",
             };
             let (last_body, last_ts) = if encryption == "encrypted" {
-                // Message bodies are projected in UI memory after decryption, never persisted here.
+                // Private previews are overlaid only after writing the public room table.
                 (
                     None,
                     room.latest_event_timestamp()
@@ -372,16 +376,44 @@ impl Account {
                 },
             });
         }
-        result.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.name.cmp(&b.name)));
         self.cache.save_rooms(&result)?;
+        self.apply_previews(&mut result);
         Ok(result)
+    }
+
+    pub async fn notifications_muted(&self, room_id: &str) -> bool {
+        let Ok(id) = RoomId::parse(room_id) else {
+            return true;
+        };
+        matches!(
+            self.client
+                .notification_settings()
+                .await
+                .get_user_defined_room_notification_mode(&id)
+                .await,
+            Some(matrix_sdk::notification_settings::RoomNotificationMode::Mute)
+        )
     }
 
     pub async fn sync_once(&self) -> Result<Update> {
         let _guard = self.sync_lock.lock().await;
+        let first = !self.has_synced.load(Ordering::Acquire);
+        let resuming = first
+            && self
+                .client
+                .state_store()
+                .get_kv_data(matrix_sdk::store::StateStoreDataKey::SyncToken)
+                .await
+                .ok()
+                .flatten()
+                .is_some();
         let response = self
             .client
-            .sync_once(SyncSettings::default().timeout(Duration::from_secs(25)))
+            .sync_once(SyncSettings::default().timeout(if first {
+                Duration::ZERO
+            } else {
+                Duration::from_secs(25)
+            }))
             .await
             .map_err(|error| {
                 use matrix_sdk::ruma::api::error::ErrorKind;
@@ -397,7 +429,6 @@ impl Account {
                     network_error(error)
                 }
             })?;
-        self.has_synced.store(true, Ordering::Release);
         let mut timelines = Vec::new();
         let mut ephemeral = Vec::new();
         for (id, room) in response.rooms.joined {
@@ -430,7 +461,7 @@ impl Account {
                 .iter()
                 .filter_map(|event| serde_json::from_str(event.raw().json().get()).ok())
                 .collect();
-            // Decrypted E2EE content stays in memory; never write it to the plaintext UI cache.
+            // The unprotected SQLite event table is for unencrypted rooms only.
             if !encrypted {
                 self.cache.save_events(id.as_str(), &events)?;
             }
@@ -470,7 +501,10 @@ impl Account {
                 timelines.push(page);
             }
         }
+        self.has_synced.store(true, Ordering::Release);
         Ok(Update {
+            initial_sync: first && !resuming,
+            resuming,
             rooms: self.rooms().await?,
             timelines,
             connection: "online".into(),
@@ -678,10 +712,11 @@ impl Account {
         content["m.mentions"] = json!({"user_ids":mentioned_users(body)});
         let transaction: &TransactionId = txn.into();
         let response = room
-            .send_raw("m.room.message", content)
+            .send_raw("m.room.message", content.clone())
             .with_transaction_id(transaction)
             .await
             .map_err(network_error)?;
+        self.remember_sent(&room, &response.response.event_id, content);
         Ok(response.response.event_id.to_string())
     }
 

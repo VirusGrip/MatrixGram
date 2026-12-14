@@ -18,12 +18,13 @@ interface Store {
   contactNames: ContactNames;
   setContactName: (userId: string, name: string) => void;
   loadFeatures: () => Promise<void>;
+  loadInitialRooms: (session: SessionInfo) => Promise<void>;
   setSession: (session: SessionInfo | null) => void;
   setError: (error: unknown) => void;
   apply: (key: string, update: Update) => void;
   select: (id: string | null) => void;
   load: (id: string, older?: boolean) => Promise<void>;
-  hydrate: (id: string) => Promise<void>;
+  hydrate: (id: string, refresh?: boolean) => Promise<void>;
   send: (roomId: string, body: string, replyTo?: string, txn?: string) => Promise<boolean>;
   clear: () => void;
 }
@@ -65,6 +66,13 @@ export const useStore = create<Store>((set, get) => ({
     if (session && get().session === session) set({ encryption, folders });
   },
   setError: error => set({ error: error == null ? null : String(error) }),
+  loadInitialRooms: async session => {
+    const before = get().rooms;
+    if (get().session !== session || get().connection === 'online') return;
+    const rooms = await api.rooms();
+    // A faster live update or an account switch supersedes this disk snapshot.
+    if (get().session === session && get().rooms === before) set({ rooms });
+  },
   apply: (key, update) => {
     const state = get();
     if (!state.session || `${state.session.userId}|${state.session.deviceId}` !== key) return;
@@ -96,14 +104,15 @@ export const useStore = create<Store>((set, get) => ({
       pending: pending.length === state.pending.length ? state.pending : pending });
   },
   select: activeRoom => set({ activeRoom }),
-  hydrate: async id => {
+  hydrate: async (id, refresh = false) => {
     const { session, encryption } = get(); if (!session) return;
     let requests = cacheRequests.get(session);
     if (!requests) { requests = new Map(); cacheRequests.set(session, requests); }
-    const existing = requests.get(id); if (existing?.encryption === encryption) return existing.promise;
+    const existing = requests.get(id); if (!refresh && existing?.encryption === encryption) return existing.promise;
     const promise = (async () => {
       const cached = await api.cached(id).catch(() => null);
-      if (!cached || get().session !== session || get().encryption !== encryption) return;
+      if (!cached) { if (requests.get(id)?.encryption === encryption) requests.delete(id); return; }
+      if (get().session !== session || get().encryption !== encryption) return;
       set(s => {
         const restored = pageState(s, [cached]);
         // A live sync can finish while the disk read is pending.

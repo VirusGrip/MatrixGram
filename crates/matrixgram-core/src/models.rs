@@ -86,6 +86,11 @@ pub struct UserSearchResult {
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Update {
+    /// Full-history login batches must not generate a backlog of alerts.
+    #[serde(skip)]
+    pub initial_sync: bool,
+    #[serde(skip)]
+    pub resuming: bool,
     pub rooms: Vec<RoomSummary>,
     pub timelines: Vec<TimelinePage>,
     pub connection: String,

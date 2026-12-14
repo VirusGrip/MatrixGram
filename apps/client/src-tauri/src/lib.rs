@@ -12,6 +12,7 @@ mod accounts;
 mod desktop_indicators;
 mod file_transfers;
 mod memory_usage;
+mod message_alerts;
 #[cfg_attr(mobile, allow(dead_code))]
 mod notifications;
 mod update_policy;
@@ -46,6 +47,7 @@ struct Backend {
     account: RwLock<Option<Arc<Account>>>,
     lifecycle: Mutex<()>,
     worker: Mutex<Option<tauri::async_runtime::JoinHandle<()>>>,
+    alerts: Mutex<Option<message_alerts::Settings>>,
     transfers: Mutex<std::collections::HashMap<String, tokio_util::sync::CancellationToken>>,
     profiles: Mutex<std::collections::HashMap<String, Arc<Account>>>,
     current_profile: Mutex<Option<String>>,
@@ -68,12 +70,20 @@ impl Backend {
         desktop_indicators::set_count(&app, 0);
         *self.account.write().await = Some(account.clone());
         let session_key = format!("{}|{}", info.user_id, info.device_id);
+        let (settings, mut alerts) = message_alerts::channel(session_key.clone());
+        *self.alerts.lock().await = Some(settings);
         let worker = tauri::async_runtime::spawn(async move {
             let mut delay = 2;
+            // Let the active WebView subscribe and supply the account's privacy
+            // choices first, even when the first incremental sync is immediate.
+            alerts.ready().await;
             loop {
                 match account.sync_once().await {
-                    Ok(update) => {
+                    Ok(mut update) => {
                         desktop_indicators::update(&app, &update.rooms);
+                        if let Err(message) = alerts.deliver(&app, &account, &update).await {
+                            update.error = Some(message);
+                        }
                         delay = 2;
                         let _ = app.emit(
                             "matrix-update",
@@ -204,6 +214,7 @@ async fn logout(app: tauri::AppHandle, state: State<'_, Backend>) -> Result<(), 
         worker.abort();
     }
     *state.account.write().await = None;
+    *state.alerts.lock().await = None;
     desktop_indicators::set_count(&app, 0);
     if let Some(id) = state.current_profile.lock().await.take() {
         state.profiles.lock().await.remove(&id);
@@ -892,6 +903,7 @@ pub fn run() {
             windows_integration::configure_windows_integration,
             minimize_to_tray,
             notifications::native_notify,
+            message_alerts::notification_context,
             notifications::pending_notification,
             notifications::acknowledge_notification,
             open_url,

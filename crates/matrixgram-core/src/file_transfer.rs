@@ -310,9 +310,10 @@ impl Account {
             content["url"] = json!(uri);
         }
         let sending = room
-            .send_raw("m.room.message", content)
+            .send_raw("m.room.message", content.clone())
             .with_transaction_id(upload.txn.as_str().into());
         let sent = tokio::select! {biased; _=token.cancelled()=>return Err(cancelled()), result=sending=>result.map_err(network_error)?};
+        self.remember_sent(&room, &sent.response.event_id, content);
         Ok(sent.response.event_id.to_string())
     }
 }

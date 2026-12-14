@@ -10,6 +10,101 @@ struct Snapshot {
     page: TimelinePage,
 }
 
+// One small protected read restores the sidebar. Opening a chat still loads
+// its separate 50-message snapshot with senders, edits and attachments.
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Preview {
+    ts: i64,
+    body: Option<String>,
+    encrypted: bool,
+}
+
+#[derive(Default)]
+pub(crate) struct PreviewIndex {
+    entries: BTreeMap<String, Preview>,
+    dirty: bool,
+}
+
+impl PreviewIndex {
+    pub(crate) fn open(store: &std::path::Path) -> Self {
+        let path = store.join("private-previews-v1");
+        let entries = std::fs::metadata(&path)
+            .ok()
+            .filter(|m| m.len() <= MAX_PAGE_BYTES)
+            .and_then(|_| vault::load(&path).ok().flatten())
+            .and_then(|bytes| serde_json::from_slice(&bytes).ok())
+            .unwrap_or_default();
+        Self {
+            entries,
+            dirty: false,
+        }
+    }
+
+    fn update(&mut self, snapshot: &Snapshot) {
+        let page = &snapshot.page;
+        let Some(last) = page.events.iter().rev().find(|event| primary(event)) else {
+            return;
+        };
+        let edit = page.events.iter().rev().find(|event| {
+            event["type"] == "m.room.message"
+                && event["sender"] == last["sender"]
+                && event["content"]["m.relates_to"]["rel_type"] == "m.replace"
+                && event["content"]["m.relates_to"]["event_id"] == last["event_id"]
+                && event["content"]["m.new_content"]["body"].is_string()
+                && !event["unsigned"]["redacted_because"].is_object()
+        });
+        let content = edit
+            .map(|event| &event["content"]["m.new_content"])
+            .unwrap_or(&last["content"]);
+        let text = if last["unsigned"]["redacted_because"].is_object() {
+            "Сообщение удалено"
+        } else if last["type"] != "m.room.message" {
+            "Голосование"
+        } else {
+            match content["msgtype"].as_str() {
+                Some("m.image") => "Фото",
+                Some("m.video") => "Видео",
+                Some("m.audio") if content.get("org.matrix.msc3245.voice").is_some() => {
+                    "Голосовое сообщение"
+                }
+                _ => content["body"].as_str().unwrap_or("Вложение"),
+            }
+        };
+        let preview = Preview {
+            ts: last["origin_server_ts"].as_i64().unwrap_or_default(),
+            // A missing decryption key should still allow a background retry
+            // after key recovery, unlike an already populated local preview.
+            body: (last["type"] != "m.room.encrypted"
+                || last["unsigned"]["redacted_because"].is_object())
+            .then(|| {
+                text.split_whitespace()
+                    .collect::<Vec<_>>()
+                    .join(" ")
+                    .chars()
+                    .take(160)
+                    .collect()
+            }),
+            encrypted: snapshot.encrypted,
+        };
+        if self.entries.get(&page.room_id) != Some(&preview) {
+            self.entries.insert(page.room_id.clone(), preview);
+            self.dirty = true;
+        }
+    }
+
+    fn flush(&mut self, store: &std::path::Path) -> Result<()> {
+        if self.dirty {
+            let bytes = serde_json::to_vec(&self.entries)?;
+            if bytes.len() as u64 > MAX_PAGE_BYTES - 4096 {
+                return Err(CoreError::User("Кеш списка чатов превышает лимит".into()));
+            }
+            vault::save(&store.join("private-previews-v1"), &bytes)?;
+            self.dirty = false;
+        }
+        Ok(())
+    }
+}
+
 fn primary(event: &Value) -> bool {
     matches!(
         event["type"].as_str(),
@@ -94,6 +189,58 @@ fn retained(existing: Vec<Value>, incoming: &[Value]) -> Vec<Value> {
 }
 
 impl Account {
+    pub(crate) fn apply_previews(&self, rooms: &mut [RoomSummary]) {
+        let mut index = self
+            .page_cache_lock
+            .lock()
+            .expect("history cache mutex poisoned");
+        let unlocked = self.e2ee_enabled.load(std::sync::atomic::Ordering::Acquire);
+        for room in rooms.iter_mut() {
+            if room.membership != "joined" {
+                continue;
+            }
+            let Some(preview) = index.entries.get(&room.id) else {
+                continue;
+            };
+            if (preview.encrypted || room.encryption == "encrypted") && !unlocked {
+                continue;
+            }
+            if room.encryption == "encrypted" || preview.ts >= room.last_ts {
+                room.last_ts = preview.ts;
+                room.last_body.clone_from(&preview.body);
+            }
+        }
+        // A failed index write must not interrupt sync. The per-room files are
+        // authoritative and the next refresh will retry the dirty index.
+        let _ = index.flush(&self.store_path);
+        rooms.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.name.cmp(&b.name)));
+    }
+
+    /// The server may acknowledge our send before its sync echo. Persist only
+    /// acknowledged sends and let the real event replace this provisional time.
+    pub(crate) fn remember_sent(
+        &self,
+        room: &matrix_sdk::Room,
+        id: &matrix_sdk::ruma::EventId,
+        content: Value,
+    ) {
+        let ts = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis() as u64;
+        let page = TimelinePage {
+            room_id: room.room_id().to_string(),
+            events: vec![
+                json!({"event_id":id,"sender":self.info.user_id,"type":"m.room.message","origin_server_ts":ts,"content":content}),
+            ],
+            next: None,
+            profiles: vec![],
+            can_send: true,
+            cache_warning: None,
+        };
+        // A disk error after a successful send must never cause a duplicate retry.
+        let _ = self.write_page(&page, false, true);
+    }
     fn page_path(&self, room: &str) -> Result<std::path::PathBuf> {
         let id = matrix_sdk::ruma::RoomId::parse(room)
             .map_err(|_| CoreError::User("Некорректный ID комнаты".into()))?;
@@ -120,23 +267,39 @@ impl Account {
         Ok(Some(value))
     }
     pub(crate) fn restore_page(&self, room: &str) -> Result<Option<TimelinePage>> {
-        let _guard = self
+        let mut index = self
             .page_cache_lock
             .lock()
             .expect("history cache mutex poisoned");
-        Ok(self
-            .read_snapshot(room)?
-            .filter(|snapshot| {
-                !snapshot.encrypted || self.e2ee_enabled.load(std::sync::atomic::Ordering::Acquire)
-            })
-            .map(|snapshot| snapshot.page))
+        let Some(snapshot) = self.read_snapshot(room)? else {
+            return Ok(None);
+        };
+        if snapshot.encrypted && !self.e2ee_enabled.load(std::sync::atomic::Ordering::Acquire) {
+            return Ok(None);
+        }
+        // Backfill the index from existing installations without any network.
+        index.update(&snapshot);
+        Ok(Some(snapshot.page))
     }
     pub(crate) fn remember_page(&self, page: &TimelinePage, refresh_cursor: bool) -> Result<()> {
-        let _guard = self
+        self.write_page(page, refresh_cursor, false)
+    }
+    fn write_page(&self, page: &TimelinePage, refresh_cursor: bool, sent: bool) -> Result<()> {
+        let mut index = self
             .page_cache_lock
             .lock()
             .expect("history cache mutex poisoned");
         let previous = self.read_snapshot(&page.room_id).ok().flatten();
+        if sent
+            && previous.as_ref().is_some_and(|s| {
+                s.page
+                    .events
+                    .iter()
+                    .any(|event| event["event_id"] == page.events[0]["event_id"])
+            })
+        {
+            return Ok(());
+        }
         let encrypted = previous.as_ref().is_some_and(|snapshot| snapshot.encrypted)
             || self
                 .client
@@ -200,6 +363,10 @@ impl Account {
         let path = self.page_path(&page.room_id)?;
         std::fs::create_dir_all(path.parent().expect("history directory"))?;
         vault::save(&path, &bytes)?;
+        index.update(&snapshot);
+        if sent || refresh_cursor {
+            index.flush(&self.store_path)?;
+        }
         Ok(())
     }
 }

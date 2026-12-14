@@ -227,7 +227,27 @@ async fn protected_history_and_latest_rooms_restore_before_first_sync() {
     )
     .unwrap();
     assert!(restored.client.rooms().is_empty());
-    assert_eq!(restored.rooms().await.unwrap().len(), 2);
+    let restored_rooms = restored.rooms().await.unwrap();
+    assert_eq!(restored_rooms.len(), 2);
+    assert_eq!(
+        restored_rooms[0].last_body.as_deref(),
+        Some("PRIVATE-CACHE-MARKER-69")
+    );
+    assert_eq!(restored_rooms[0].last_ts, 69);
+    assert!(
+        restored
+            .cache
+            .rooms()
+            .unwrap()
+            .iter()
+            .all(|r| r.last_body.is_none())
+    );
+    assert!(
+        !std::fs::read(restored.store_path.join("private-previews-v1"))
+            .unwrap()
+            .windows(b"PRIVATE-CACHE-MARKER".len())
+            .any(|b| b == b"PRIVATE-CACHE-MARKER")
+    );
     let cached = restored.cached_page("!test:example.org").await.unwrap();
     assert_eq!(cached.events.len(), 50);
     assert_eq!(cached.events[0]["event_id"], "$private20");
@@ -251,14 +271,87 @@ async fn protected_history_and_latest_rooms_restore_before_first_sync() {
     restored.e2ee_enabled.store(false, Ordering::Release);
     assert!(
         restored
+            .rooms()
+            .await
+            .unwrap()
+            .iter()
+            .all(|r| r.last_body.is_none())
+    );
+    assert!(
+        restored
             .restore_page("!test:example.org")
             .unwrap()
             .is_none()
     );
     restored.e2ee_enabled.store(true, Ordering::Release);
     let update = restored.sync_once().await.unwrap();
+    assert!(update.initial_sync && !update.resuming);
     assert_eq!(update.rooms.len(), 1);
     assert_eq!(restored.cache.rooms().unwrap().len(), 1);
+}
+
+#[cfg(windows)]
+#[tokio::test]
+async fn acknowledged_message_survives_close_before_sync_and_echo_wins() {
+    let f = fixture(false).await;
+    unencrypted_state(&f.server).await;
+    let id = "!test:example.org";
+    Mock::given(method("PUT"))
+        .and(path_regex(r"/rooms/.*/send/m.room.message/save-now$"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(json!({"event_id":"$sent"})))
+        .mount(&f.server)
+        .await;
+    f.account
+        .send_text(id, "Последнее", "save-now", None)
+        .await
+        .unwrap();
+    let restored = Account::from_client(
+        f.account.client.clone(),
+        f._dir.path(),
+        f.account.store_path.clone(),
+        f.server.uri(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(
+        restored.rooms().await.unwrap()[0].last_body.as_deref(),
+        Some("Последнее")
+    );
+    assert_eq!(
+        restored
+            .cached_page(id)
+            .await
+            .unwrap()
+            .events
+            .last()
+            .unwrap()["event_id"],
+        "$sent"
+    );
+    let mut response = sync_response(false);
+    response["next_batch"] = json!("next-2");
+    response["rooms"]["join"][id]["timeline"]["events"] = json!([{
+        "type":"m.room.message","event_id":"$sent","sender":"@alice:example.org","origin_server_ts":123,
+        "content":{"body":"Последнее","msgtype":"m.text"}
+    }]);
+    Mock::given(method("GET"))
+        .and(path("/_matrix/client/v3/sync"))
+        .and(wiremock::matchers::query_param("since", "next-batch"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(response))
+        .with_priority(1)
+        .mount(&f.server)
+        .await;
+    let update = restored.sync_once().await.unwrap();
+    assert!(!update.initial_sync && update.resuming);
+    assert_eq!(update.rooms[0].last_ts, 123);
+    let page = restored.cached_page(id).await.unwrap();
+    assert_eq!(
+        page.events
+            .iter()
+            .filter(|e| e["event_id"] == "$sent")
+            .count(),
+        1
+    );
+    assert_eq!(page.events.last().unwrap()["origin_server_ts"], 123);
 }
 
 #[tokio::test]
