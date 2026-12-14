@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import { Bell, BellOff, Download, Image, LogOut, Pencil, Pin, Search, UserPlus, Users, X } from 'lucide-react';
 import { api } from './api';
+import { updateNotificationPreference } from './notificationContext';
 import type { Device, Member, Message, Profile, RoomDetails, RoomSummary } from './models';
 import { useStore } from './store';
 import { Avatar, Modal, errorText } from './ui';
@@ -46,7 +47,7 @@ export function RoomInfo({ room, messages, close }: { room: RoomSummary; message
   const session = useStore(s => s.session)!;
   const refresh = async () => { setDetails(await api.op<RoomDetails>('roomDetails', { roomId: room.id })); useStore.setState({ rooms: await api.rooms() }); };
   useEffect(() => { let stale = false; void api.op<RoomDetails>('roomDetails', { roomId: room.id }).then(value => { if (!stale) setDetails(value); }).catch(e => { if (!stale) setError(errorText(e)); }); return () => { stale = true; }; }, [room.id]);
-  async function execute(kind: string, args: Record<string, unknown>) { setError(''); try { await api.op(kind, { roomId: room.id, ...args }); if (kind === 'notifications') localStorage.setItem(`matrixgram.muted.${session.userId}|${session.deviceId}.${room.id}`, args.mode === 'mute' ? 'yes' : 'no'); await refresh(); } catch (e) { setError(errorText(e)); } }
+  async function execute(kind: string, args: Record<string, unknown>) { setError(''); try { await api.op(kind, { roomId: room.id, ...args }); if (kind === 'notifications') updateNotificationPreference(`matrixgram.muted.${session.userId}|${session.deviceId}.${room.id}`, args.mode === 'mute' ? 'yes' : 'no'); await refresh(); } catch (e) { setError(errorText(e)); } }
   async function action(member: Member, action: string) {
     if (action !== 'invite' && !window.confirm(`Применить «${({ kick: 'Исключить', ban: 'Заблокировать', admin: 'Назначить администратором', moderator: 'Назначить модератором', member: 'Снять права' } as Record<string,string>)[action] || action}» к ${userTitle(member.userId, member.name, names)}?`)) return;
     await execute('member', { userId: member.userId, action });

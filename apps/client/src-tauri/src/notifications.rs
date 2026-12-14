@@ -179,22 +179,42 @@ pub async fn native_notify(
             return Err("Аккаунт уведомления изменился".into());
         }
     }
+    show(&app, &title, &body, target, true)
+}
+
+pub(crate) fn show(
+    app: &tauri::AppHandle,
+    title: &str,
+    body: &str,
+    target: Option<Target>,
+    sound: bool,
+) -> Result<(), String> {
     let title = title.chars().take(100).collect::<String>();
     let body = body.chars().take(240).collect::<String>();
     #[cfg(windows)]
     {
-        let launch = target.map(|target| register(&app, target)).transpose()?;
-        windows_toast(&app.config().identifier, &title, &body, launch.as_deref())
-            .map_err(|e| format!("Не удалось показать уведомление: {e}"))
+        let launch = target.and_then(|target| register(app, target).ok());
+        windows_toast(
+            &app.config().identifier,
+            &title,
+            &body,
+            launch.as_deref(),
+            sound,
+        )
+        .map_err(|e| format!("Не удалось показать уведомление: {e}"))
     }
     #[cfg(not(windows))]
     {
         use tauri_plugin_notification::NotificationExt;
-        let _ = target;
-        app.notification()
-            .builder()
-            .title(title)
-            .body(body)
+        let _ = (target, sound);
+        let builder = app.notification().builder().title(title).body(body);
+        #[cfg(target_os = "android")]
+        let builder = if sound {
+            builder
+        } else {
+            builder.channel_id("matrixgram_silent")
+        };
+        builder
             .show()
             .map_err(|_| "Не удалось показать уведомление".into())
     }
@@ -212,7 +232,7 @@ fn xml_escape(value: &str) -> String {
         .replace('\'', "&apos;")
 }
 #[cfg(windows)]
-fn toast_xml(title: &str, body: &str, launch: Option<&str>) -> String {
+fn toast_xml(title: &str, body: &str, launch: Option<&str>, sound: bool) -> String {
     let activation = launch
         .map(|url| {
             format!(
@@ -221,8 +241,13 @@ fn toast_xml(title: &str, body: &str, launch: Option<&str>) -> String {
             )
         })
         .unwrap_or_default();
+    let audio = if sound {
+        ""
+    } else {
+        "<audio silent=\"true\"/>"
+    };
     format!(
-        "<toast{activation}><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual></toast>",
+        "<toast{activation}><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>{audio}</toast>",
         xml_escape(title),
         xml_escape(body)
     )
@@ -233,6 +258,7 @@ fn windows_toast(
     title: &str,
     body: &str,
     launch: Option<&str>,
+    sound: bool,
 ) -> windows::core::Result<()> {
     use windows::{
         Data::Xml::Dom::XmlDocument,
@@ -240,7 +266,7 @@ fn windows_toast(
         core::HSTRING,
     };
     let xml = XmlDocument::new()?;
-    xml.LoadXml(&HSTRING::from(toast_xml(title, body, launch)))?;
+    xml.LoadXml(&HSTRING::from(toast_xml(title, body, launch, sound)))?;
     let toast = ToastNotification::CreateToastNotification(&xml)?;
     let notifier = if super::windows_identity::is_packaged()? {
         ToastNotificationManager::CreateToastNotifier()?
@@ -276,7 +302,9 @@ mod tests {
             "A & B",
             "<script>\"'\u{0}",
             Some("matrixgram://notification/test"),
+            false,
         );
+        assert!(xml.contains("<audio silent=\"true\"/>"));
         assert!(xml.contains("activationType=\"protocol\""));
         assert!(xml.contains("A &amp; B"));
         assert!(!xml.contains("<script>"));

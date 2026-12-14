@@ -61,6 +61,7 @@ export const api = {
   switchAccount: (id: string) => invoke<SessionInfo>('switch_account', { id }),
   mediaPermissions: (video: boolean) => invoke<boolean>('media_permissions', { video }),
   requestNotifications: () => invoke<boolean>('request_notifications'),
+  notificationContext: (context: import('./notificationContext').NotificationContext) => invoke<void>('notification_context', { context }),
 };
 export const onTransfer = (callback: (transfer: { txn: string; current: number; total: number; sessionKey: string; phase?:string }) => void) => listen('matrix-transfer', event => callback(event.payload as Parameters<typeof callback>[0]));
 

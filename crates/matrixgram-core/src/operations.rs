@@ -561,10 +561,13 @@ impl Account {
                 mentions.user_ids = crate::mentioned_users(&body);
                 let content = RoomMessageEventContent::text_markdown(body).add_mentions(mentions);
                 let result = room
-                    .send(content)
+                    .send(content.clone())
                     .with_transaction_id(txn.as_str().into())
                     .await
                     .map_err(network_error)?;
+                if let Ok(value) = serde_json::to_value(content) {
+                    self.remember_sent(&room, &result.response.event_id, value);
+                }
                 Ok(json!(result.response.event_id))
             }
             Operation::Event { room_id, event_id } => {
@@ -601,10 +604,11 @@ impl Account {
                 // SDK decrypts and re-encrypts for the destination room; no plaintext HTTP send.
                 let room = self.writable_room(&room_id).await?;
                 let result = room
-                    .send_raw("m.room.message", content)
+                    .send_raw("m.room.message", content.clone())
                     .with_transaction_id(txn.as_str().into())
                     .await
                     .map_err(network_error)?;
+                self.remember_sent(&room, &result.response.event_id, content);
                 Ok(json!(result.response.event_id))
             }
             Operation::Call {

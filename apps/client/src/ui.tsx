@@ -2,6 +2,7 @@ import { useEffect, useRef, type ReactNode } from 'react';
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { useMedia } from './Media';
+import { notificationViewChanged } from './notificationContext';
 
 export const errorText = (error: unknown) => error instanceof Error ? error.message : String(error);
 
@@ -14,7 +15,12 @@ export function Avatar({ name, size = '', url }: { name: string; size?: string; 
 
 export function Modal({ title, children, close }: { title: string; children: ReactNode; close: () => void }) {
   const ref = useRef<HTMLDialogElement>(null);
-  useEffect(() => { const dialog = ref.current; dialog?.showModal(); return () => dialog?.close(); }, []);
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog?.showModal();
+    notificationViewChanged();
+    return () => { dialog?.close(); notificationViewChanged(); };
+  }, []);
   return createPortal(<dialog ref={ref} className="modal" onCancel={close} aria-label={title}>
     <header><h2>{title}</h2><button className="icon-button" onClick={close} aria-label="Закрыть"><X size={21}/></button></header>
     {children}

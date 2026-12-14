@@ -15,7 +15,7 @@ export function Accounts({ savedOnly = false }: { savedOnly?: boolean }) {
       const session = await operation();
       activated = true;
       useStore.getState().clear(); useStore.getState().setSession(session);
-      useStore.setState({ rooms: await api.rooms() }); setAdding(false);
+      await useStore.getState().loadInitialRooms(session); setAdding(false);
     } catch (e) { if (activated) useStore.getState().setError(e); else setError(errorText(e)); }
     finally { setBusy(false); setPassword(''); }
   }

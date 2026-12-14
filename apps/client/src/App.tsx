@@ -1,6 +1,6 @@
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type FormEvent, type MouseEvent as ReactMouseEvent } from 'react';
 import { useVirtualizer } from '@tanstack/react-virtual';
-import { ArrowLeft, Check, CheckCheck, CircleAlert, CircleCheck, Copy, Folder, Forward, Globe, Info, KeyRound, LockKeyhole, LogOut, Menu, MessageCircle, Mic, Moon, Paperclip, Pencil, Pin, Plus, Reply, Search, Send, ShieldOff, Smile, Sun, Trash2, Users, WifiOff, X } from 'lucide-react';
+import { ArrowDown, ArrowLeft, Check, CheckCheck, CircleAlert, CircleCheck, Copy, Folder, Forward, Globe, Info, KeyRound, LockKeyhole, LogOut, Menu, MessageCircle, Mic, Moon, Paperclip, Pencil, Pin, Plus, Reply, Search, Send, ShieldOff, Smile, Sun, Trash2, Users, WifiOff, X } from 'lucide-react';
 import { api, nativeAvailable, onConnection, onUpdate } from './api';
 import { useStore } from './store';
 import { mergeEvents, projectTimeline } from './timeline';
@@ -12,7 +12,8 @@ import { EncryptionDialog, FolderManager, PeopleSearch } from './SidebarFeatures
 import { memberLabel, sameMessageGroup } from './presentation';
 import { clearMediaCache, FormattedText, MediaView, VoiceRecorder } from './Media';
 import { AccountProfile, DevicesPanel, ForwardDialog, KeyExport, PersonProfile, RoomDirectory, RoomInfo } from './RoomFeatures';
-import { DesktopPreferences, notifyMessages } from './SettingsExtras';
+import { DesktopPreferences } from './SettingsExtras';
+import { readingVisible, useNotificationContext, useReadingRoom } from './notificationContext';
 import { CallService } from './Calls';
 import { ChatMenu } from './ChatMenu';
 import { useMessagePress } from './useMessagePress';
@@ -51,8 +52,7 @@ function Login({ loading }: { loading: boolean }) {
     try {
       const session = await api.login(server, username, password);
       setPassword(''); useStore.getState().setSession(session);
-      const rooms = await api.rooms();
-      useStore.setState({ rooms });
+      await useStore.getState().loadInitialRooms(session);
     } catch (error) { useStore.getState().setError(error); }
     finally { setBusy(false); }
   }
@@ -75,7 +75,7 @@ function Login({ loading }: { loading: boolean }) {
       <p className="login-note"><KeyRound size={17}/>Зашифрованные комнаты можно открыть после входа.<br/>Восстановление ключей необязательно.</p>
       {!loading && nativeAvailable() && <Accounts savedOnly/>}
     </section>
-    <footer>MatrixGram · 0.5.13 · ранняя версия</footer>
+    <footer>MatrixGram · 0.5.14 · ранняя версия</footer>
   </main>;
 }
 
@@ -189,8 +189,33 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   const receiptSignature=JSON.stringify(receipts??{});
   useLayoutEffect(()=>()=>{if(scroll.current&&!restoring.current)rememberViewport(session,room.id,scroll.current,stick.current);},[room.id,session]);
   const lastReadSent=useRef('');
-  function markVisibleRead(){const last=messages.at(-1);if(last&&stick.current&&document.visibilityState==='visible'&&document.hasFocus()&&lastReadSent.current!==last.id){lastReadSent.current=last.id;void api.read(room.id,last.id).catch(()=>{lastReadSent.current='';});}}
-  function onTimelineScroll(){const el=scroll.current;if(!el)return;if(Date.now()<userScrollUntil.current){stick.current=el.scrollHeight-el.scrollTop-el.clientHeight<120;initialScroll.current=false;restoring.current=false;markVisibleRead();}if(!restoring.current)rememberViewport(session,room.id,el,stick.current);}
+  function markVisibleRead(){const last=messages.at(-1);if(last&&stick.current&&!find&&readingVisible()&&lastReadSent.current!==last.id){lastReadSent.current=last.id;void api.read(room.id,last.id).catch(()=>{lastReadSent.current='';});}}
+  const [away, setAway] = useState(!stick.current);
+  function onTimelineScroll() {
+    const el = scroll.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    if (Date.now() < userScrollUntil.current || (!restoring.current && distance <= 2)) {
+      stick.current = distance < 120;
+      initialScroll.current = restoring.current = false;
+      markVisibleRead();
+    }
+    setAway(!stick.current && distance >= 120);
+    if (!restoring.current) rememberViewport(session, room.id, el, stick.current);
+  }
+  function jumpToLatest() {
+    focusMessage.current = null;
+    restoring.current = initialScroll.current = false;
+    userScrollUntil.current = 0;
+    stick.current = true;
+    setFind(''); setSearchOpen(false); setAway(false);
+    const el = scroll.current;
+    if (el) {
+      el.scrollTop = el.scrollHeight;
+      rememberViewport(session, room.id, el, true);
+    }
+    markVisibleRead();
+  }
   draftBody.current = body; editing.current = edit !== null;
   useEffect(() => registerUpdatePreparation(async () => { if (draftReady.current && !editing.current) await api.saveDraft(room.id, draftBody.current); }), [room.id]);
   const filtered = useMemo(() => messages.filter(m => !find || m.body.toLocaleLowerCase().includes(find.toLocaleLowerCase())), [messages, find]);
@@ -200,6 +225,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   const totalSize = rows.getTotalSize();
   const e2eeEnabled = useStore(s => s.encryption.enabled);
   const blocked = room.encryption === 'encrypted' && !e2eeEnabled;
+  useReadingRoom(!blocked && !away && !find && room.membership === 'joined' ? room.id : null);
   const chatConnection = useStore(s => s.connection);
   useEffect(()=>{if(!blocked&&chatConnection==='online')void useStore.getState().refreshReads(room.id).catch(()=>{});},[room.id,session,receiptSignature,blocked,chatConnection]);
   useEffect(() => {
@@ -228,6 +254,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
     const measure = () => {
       setListOffset(Math.round(element.getBoundingClientRect().top - viewport.getBoundingClientRect().top + viewport.scrollTop));
       if(stick.current) viewport.scrollTop=viewport.scrollHeight;
+      setAway(!stick.current && viewport.scrollHeight - viewport.scrollTop - viewport.clientHeight >= 120);
     };
     const observer = new ResizeObserver(measure);
     observer.observe(viewport); observer.observe(element); if(viewport.firstElementChild)observer.observe(viewport.firstElementChild); measure();
@@ -246,8 +273,16 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
   }, [filtered, totalSize, listOffset, pending.length,loading]);
   useEffect(() => {
     if(!blocked)markVisibleRead();
-    const focus=()=>{if(!blocked)markVisibleRead();};window.addEventListener('focus',focus);document.addEventListener('visibilitychange',focus);return()=>{window.removeEventListener('focus',focus);document.removeEventListener('visibilitychange',focus);};
-  }, [room.id, messages, blocked]);
+    const focus=()=>{if(!blocked)markVisibleRead();};
+    window.addEventListener('focus',focus);
+    document.addEventListener('visibilitychange',focus);
+    document.addEventListener('close',focus,true);
+    return()=>{
+      window.removeEventListener('focus',focus);
+      document.removeEventListener('visibilitychange',focus);
+      document.removeEventListener('close',focus,true);
+    };
+  }, [room.id, messages, blocked, find]);
   async function older() {
     if (loading) return;
     setLoading(true); stick.current = false;
@@ -256,6 +291,7 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
     try {
       await useStore.getState().load(room.id, true);
       if (anchor) requestAnimationFrame(() => {
+        if (stick.current) return;
         const updated = projectTimeline(useStore.getState().events[room.id] ?? []);
         const index = updated.findIndex(m => m.id === anchor); if (index >= 0) rows.scrollToIndex(index, { align: 'start' });
       });
@@ -292,7 +328,8 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
     {selecting && <div className="selection-toolbar" role="toolbar" aria-label="Выбранные сообщения"><strong>Выбрано: {selectedMessages.length} / 100</strong><button className="text-button" aria-label="Выделить загруженные" onClick={() => setSelected(new Set(eligible.slice(0,100).map(message => message.id)))}><CheckCheck size={17}/><span>Выделить загруженные</span></button><button className="text-button" aria-label="Переслать выбранные" disabled={!selectedMessages.length} onClick={() => setForward(selectedMessages)}><Forward size={17}/><span>Переслать выбранные</span></button><button className="icon-button" aria-label="Отменить выделение" onClick={clearSelection}><X size={19}/></button></div>}
     {searchOpen && <div className="chat-search"><Search size={17}/><input autoFocus placeholder="Поиск в загруженной истории" value={find} onChange={e => setFind(e.target.value)}/>{room.encryption !== 'encrypted' && <button className="text-button" disabled={find.trim().length < 2} onClick={() => setServerSearch(true)}>Вся история</button>}<button className="icon-button" aria-label="Закрыть поиск" onClick={() => { setSearchOpen(false); setFind(''); }}><X size={18}/></button></div>}
     {room.membership === 'invited' ? <div className="chat-state"><Users size={42}/><h2>Приглашение в комнату</h2><p>{room.name}</p>{room.inviter && <p>{userTitle(room.inviter.userId, room.inviter.name, contactNames)} приглашает вас</p>}<button className="primary" disabled={inviteBusy} onClick={() => { void respondToInvite(true); }}>Вступить</button><button className="text-button" disabled={inviteBusy} onClick={() => { void respondToInvite(false); }}>Отклонить приглашение</button></div> : blocked ? <div className="chat-state"><LockKeyhole size={44}/><h2>Зашифрованная комната</h2><p>Откройте доступные сообщения сейчас.<br/>Ключи для старой истории можно подключить позже.</p><button className="primary" onClick={openEncryption}>Открыть зашифрованные комнаты</button></div> : <>
-      <div className="timeline" ref={scroll} onWheel={()=>{userScrollUntil.current=Date.now()+1000;}} onTouchStart={()=>{userScrollUntil.current=Date.now()+1000;}} onPointerDown={()=>{userScrollUntil.current=Date.now()+1000;}} onKeyDown={()=>{userScrollUntil.current=Date.now()+1000;}} onScroll={onTimelineScroll} aria-label="Сообщения">
+      <div className="timeline-frame">
+      <div className="timeline" ref={scroll} onWheel={()=>{userScrollUntil.current=Date.now()+1000;}} onTouchStart={()=>{userScrollUntil.current=Date.now()+1000;}} onTouchMove={()=>{userScrollUntil.current=Date.now()+1000;}} onPointerDown={()=>{userScrollUntil.current=Date.now()+1000;}} onKeyDown={()=>{userScrollUntil.current=Date.now()+1000;}} onScroll={onTimelineScroll} aria-label="Сообщения">
         <div className="timeline-content">
         <div className="history-control"><button className="text-button" disabled={loading || cursor === null} onClick={() => { void older(); }}>{loading ? 'Загружаем историю…' : cursor === null ? 'Начало доступной истории' : 'Загрузить более ранние'}</button></div>
         {!messages.length && !loading && <div className="chat-state small-state"><MessageCircle size={38}/><p>Начните разговор</p></div>}
@@ -331,6 +368,8 @@ function ChatView({ room, toggleInfo, openEncryption }: { room: RoomSummary; sho
         {pending.map(p => <div className="pending-wrap message-row outgoing" key={p.txn}><span className="message-avatar" role="img" aria-label="Мой аватар"><Avatar name={ownProfile?.displayName||session.userId} url={ownProfile?.avatarUrl??profiles?.[session.userId]?.avatarUrl} size="tiny"/></span><div className="bubble mine pending"><p>{p.body}</p><span className="message-meta">{p.status === 'failed' ? 'Не отправлено' : p.status === 'sent' ? <><CheckCheck size={13}/>На сервере, ждём синхронизации</> : 'Отправляем…'}</span>{p.status === 'failed' && <button className="text-button" onClick={() => { void useStore.getState().send(p.roomId, p.body, p.replyTo, p.txn).then(success => { if (success) { setBody(current => current === p.body ? '' : current); stick.current = true; } }); }}>Повторить</button>}</div></div>)}
         <OutgoingFiles roomId={room.id}/>
         </div>
+      </div>
+      {away && <button type="button" className="jump-latest" title="К последним сообщениям" aria-label="К последним сообщениям" onClick={jumpToLatest}><ArrowDown size={23}/></button>}
       </div>
       {(reply || edit) && <div className="composer-context"><Reply size={20}/><span><strong>{edit ? 'Редактирование' : 'Ответ'}</strong><small>{(edit ?? reply)?.body}</small></span><button className="icon-button" aria-label="Отменить ответ или редактирование" onClick={() => { if (edit) setBody(''); setEdit(null); setReply(null); }}><X size={17}/></button></div>}
       {recording && <VoiceRecorder roomId={room.id} close={() => setRecording(false)}/>}
@@ -419,16 +458,38 @@ export default function App() {
     if (!nativeAvailable()) return;
     let disposed = false; const cleanup: (() => void)[] = [];
     void (async () => {
-      const unlisten = await onUpdate((key, update) => { const state = useStore.getState(); if (state.session && `${state.session.userId}|${state.session.deviceId}` === key) notifyMessages(key, update, state.connection !== 'online'); state.apply(key, update); }); cleanup.push(unlisten);
+      const unlisten = await onUpdate((key, update) => { if (!disposed) useStore.getState().apply(key, update); }); cleanup.push(unlisten);
       const unconnect = await onConnection((key, message) => { const s = useStore.getState().session; if (s && `${s.userId}|${s.deviceId}` === key) useStore.setState({ connection: 'reconnecting', error: message }); }); cleanup.push(unconnect);
       if (disposed) { cleanup.forEach(fn => fn()); return; }
       const saved = await api.bootstrap();
       if (disposed) return;
       useStore.getState().setSession(saved);
-      if (saved) useStore.setState({ rooms: await api.rooms() });
+      if (saved) await useStore.getState().loadInitialRooms(saved);
     })().catch(e => { if (!disposed) useStore.getState().setError(e); }).finally(() => { if (!disposed) setBooting(false); });
     return () => { disposed = true; cleanup.forEach(fn => fn()); };
   }, []);
+  useNotificationContext();
+  useEffect(() => {
+    if (!session) return;
+    let hidden = document.hidden;
+    const resume = () => {
+      if (document.hidden) { hidden = true; return; }
+      if (!hidden) return;
+      hidden = false;
+      const state = useStore.getState();
+      if (state.session !== session) return;
+      // Sync may have advanced on the native side while Android suspended JS.
+      if (state.activeRoom && state.rooms.some(r => r.id === state.activeRoom && r.membership === 'joined' && (r.encryption !== 'encrypted' || state.encryption.enabled))) {
+        void state.hydrate(state.activeRoom, true);
+      }
+      void api.rooms().then(rooms => {
+        const current = useStore.getState();
+        if (current.session === session && current.rooms === state.rooms) useStore.setState({rooms});
+      }).catch(() => {});
+    };
+    document.addEventListener('visibilitychange', resume);
+    return () => document.removeEventListener('visibilitychange', resume);
+  }, [session]);
   const originals = useMemo(() => new Map(serverRooms.map(room => [room.id, room])), [serverRooms]);
   const room = rooms.find(r => r.id === activeRoom);
   const shown = useMemo(() => {

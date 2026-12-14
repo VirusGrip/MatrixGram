@@ -37,8 +37,40 @@ test('offline startup displays cached messages and profiles without waiting for 
   await expect(page.locator('.sender')).toHaveText('Bob');
   expect(await page.evaluate(()=>(window as any).__unexpectedHistory)).toBeUndefined();
 });
+test('slow network cannot block local previews or overwrite a newer room list',async({page})=>{
+  await login(page,fixtureApi+`
+    encryption.enabled=true;
+    const oldRooms=rooms.map(room=>({...room}));
+    api.rooms=async()=>new Promise(resolve=>window.__releaseRooms=()=>resolve(oldRooms));
+    rooms.push({...rooms[1],id:'!second:test',name:'Вторая'}, {...rooms[1],id:'!third:test',name:'Третья'},
+      {...rooms[1],id:'!fresh:test',name:'Свежий чат',lastTs:8000,lastBody:'Уже на диске'});
+    const cached=api.cached;
+    api.cached=async id=>{if(id==='!fresh:test')window.__unnecessaryRead=true;return id==='!third:test'?
+      {roomId:id,events:[{...events[0],origin_server_ts:5000,content:{body:'Из старого кеша'}}],next:null,profiles}:cached(id)};
+    api.history=async id=>{window.__fetches=[...(window.__fetches||[]),id];return new Promise(()=>{})};
+  `);
+  const sidebar = page.locator('.room-list');
+  await expect(sidebar).toContainText('Уже на диске');
+  await expect(sidebar).toContainText('Из старого кеша');
+  await page.evaluate(()=>(window as any).__releaseRooms());
+  await expect.poll(()=>page.evaluate(()=>(window as any).__fetches?.length)).toBe(2);
+  expect(await page.evaluate(()=>(window as any).__unnecessaryRead)).toBeUndefined();
+  await expect(sidebar.locator('.room-select').first()).toContainText('Свежий чат');
+});
 test.describe('touch message actions',()=>{
   test.use({hasTouch:true,isMobile:true,viewport:{width:412,height:915}});
+  test('jump returns to the latest message on a narrow phone', async({page})=>{
+    await login(page,fixtureApi+`events=Array.from({length:90},(_,i)=>({...events[0],event_id:'$'+i,origin_server_ts:i,content:{body:'Строка '+i}}));`);
+    await page.getByRole('button',{name:'Открыть Команда Matrix'}).tap();
+    const latest=page.locator('[data-event-id="$89"]');
+    await expect(latest).toBeInViewport();
+    await page.locator('.timeline').evaluate(el=>{el.dispatchEvent(new Event('touchstart',{bubbles:true}));el.scrollTop=0;});
+    const down=page.getByRole('button',{name:'К последним сообщениям'});
+    await expect(down).toBeInViewport();
+    await down.tap();
+    await expect(latest).toBeInViewport();
+    await expect(down).toBeHidden();
+  });
   test('thumb action is hidden and reactions are available through the message menu',async({page})=>{
     await login(page);await page.getByRole('button',{name:'Открыть Команда Matrix',exact:true}).click();
     await expect(page.getByRole('button',{name:'Реакция 👍',exact:true})).toBeHidden();

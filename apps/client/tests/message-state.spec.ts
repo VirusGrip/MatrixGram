@@ -16,6 +16,13 @@ test('new messages stay visible after layout changes and reopening; browsing anc
   await page.getByRole('button',{name:'Открыть Закрытая комната'}).click();await page.getByRole('button',{name:'Открыть Команда Matrix'}).click();await expect.poll(async()=>(await anchor(page)).id).toBe(before.id);await expect.poll(async()=>Math.abs((await anchor(page)).offset-before.offset)).toBeLessThan(3);
   await page.evaluate(()=>(window as any).__receipt());await expect(page.locator('[data-event-id="$m79"] [aria-label="Прочитано"]')).toBeVisible();await expect.poll(()=>page.evaluate(()=>typeof (window as any).__finishRead)).toBe('function');await page.evaluate(()=>(window as any).__finishRead());
   await page.getByRole('button',{name:'Открыть Закрытая комната'}).click();await page.getByRole('button',{name:'Открыть Команда Matrix'}).click();await expect(page.locator('[data-event-id="$m79"] [aria-label="Прочитано"]')).toBeVisible();
+  const down = page.getByRole('button',{name:'К последним сообщениям'});
+  await expect(down).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__notificationContext.reading)).toBeNull();
+  await down.click();
+  await expect(page.locator('[data-event-id="$new29"]')).toBeInViewport();
+  await expect(down).toBeHidden();
+  await expect.poll(()=>page.evaluate(()=>(window as any).__notificationContext.reading)).toBe('!plain:test');
 });
 test('reader list uses later receipts and reaction list loads names and more pages',async({page})=>{
   await login(page,fixtureApi+`

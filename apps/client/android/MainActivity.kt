@@ -49,6 +49,11 @@ class MainActivity : TauriActivity() {
   override fun onCreate(savedInstanceState: Bundle?) {
     enableEdgeToEdge()
     super.onCreate(savedInstanceState)
+    if (Build.VERSION.SDK_INT >= 26) {
+      val quiet = android.app.NotificationChannel("matrixgram_silent", "Сообщения без звука", android.app.NotificationManager.IMPORTANCE_LOW)
+      quiet.setSound(null, null)
+      getSystemService(android.app.NotificationManager::class.java)?.createNotificationChannel(quiet)
+    }
     nativeTlsInit(applicationContext)
     nativeVaultInit()
     onBackPressedDispatcher.addCallback(this, object : OnBackPressedCallback(true) {
@@ -66,6 +71,18 @@ class MainActivity : TauriActivity() {
     browser = webView
     nativeTlsInit(applicationContext)
     nativeVaultInit()
+  }
+
+  private external fun nativeForeground(visible: Boolean)
+
+  override fun onResume() {
+    super.onResume()
+    nativeForeground(true)
+  }
+
+  override fun onPause() {
+    nativeForeground(false)
+    super.onPause()
   }
 
   override fun onNewIntent(intent: Intent) {
@@ -145,11 +162,12 @@ class MainActivity : TauriActivity() {
   }
 
   fun requestNotifications(): Boolean = synchronized(permissionLock) {
-    if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return true
+    fun allowed() = getSystemService(android.app.NotificationManager::class.java)?.areNotificationsEnabled() == true
+    if (Build.VERSION.SDK_INT < 33 || checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) return allowed()
     val latch = CountDownLatch(1)
     runOnUiThread { requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS)) { latch.countDown() } }
     latch.await(120, TimeUnit.SECONDS)
-    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+    checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED && allowed()
   }
 
   fun saveDownload(name: String, bytes: ByteArray): Boolean = synchronized(fileDialogLock) {

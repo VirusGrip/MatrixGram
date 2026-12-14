@@ -18,7 +18,15 @@ export function notifyInvitations(key: string, rooms: RoomSummary[]) {
     for (const room of pending) {
       if (seen.has(room.id)) continue;
       const from = room.inviter ? userTitle(room.inviter.userId, room.inviter.name, names) : null;
-      void api.notify('Приглашение в комнату', `${from ? `${from} приглашает в «` : 'Вас пригласили в «'}${roomTitle(room, names)}»`,{kind:'room',roomId:room.id,sessionKey:key}).catch(() => {});
+      void api.notify('Приглашение в комнату', `${from ? `${from} приглашает в «` : 'Вас пригласили в «'}${roomTitle(room, names)}»`,{kind:'room',roomId:room.id,sessionKey:key}).catch(error => {
+        // A rejected OS request must not suppress all subsequent delivery attempts.
+        try {
+          const ids: string[] = JSON.parse(localStorage.getItem(storageKey) || '[]');
+          localStorage.setItem(storageKey, JSON.stringify(ids.filter(id => id !== room.id)));
+        } catch { /* The next update will rebuild the invitation list. */ }
+        const {session,setError} = useStore.getState();
+        if (session && `${session.userId}|${session.deviceId}` === key) setError(error);
+      });
     }
   }
   // Keep outstanding room IDs, not message text. Leaving this set allows a later

@@ -74,6 +74,7 @@ export const api = {
 };
 export const onAppUpdateProgress=async()=>()=>{};
 api.pendingNotification=async()=>window.__pendingNotification||null;
+api.notificationContext=async context=>{window.__notificationContext=context};
 api.acknowledgeNotification=async id=>{window.__notificationAcknowledged=id;window.__pendingNotification=null};
 export const onNotification=async callback=>{window.__notificationOpen=callback;return ()=>{if(window.__notificationOpen===callback)delete window.__notificationOpen}};
 export const onTransfer=async()=>()=>{};
