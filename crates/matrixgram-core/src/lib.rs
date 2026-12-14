@@ -69,7 +69,8 @@ pub struct Account {
     store_path: PathBuf,
 }
 
-fn install_tls() {
+/// Initialize HTTPS clients that can start before a Matrix account is opened.
+pub fn install_tls() {
     let _ = rustls::crypto::ring::default_provider().install_default();
 }
 pub(crate) fn mentioned_users(

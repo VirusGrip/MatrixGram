@@ -4,6 +4,8 @@ use std::time::Duration;
 use tauri::{Emitter, State};
 use tokio::sync::Mutex;
 
+const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
+
 #[derive(Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Available {
@@ -90,7 +92,7 @@ pub async fn check_update(
             ])
             .map_err(|_| "Некорректный адрес релизов")?
             .pubkey(config.public_key.clone())
-            .timeout(Duration::from_secs(30))
+            .timeout(CHECK_TIMEOUT)
             .version_comparator(|current, remote| {
                 remote.version > current && remote.version.pre.is_empty()
             })
@@ -243,6 +245,7 @@ struct AndroidAsset {
 fn client() -> Result<reqwest::Client, String> {
     reqwest::Client::builder()
         .https_only(true)
+        .connect_timeout(Duration::from_secs(10))
         .timeout(Duration::from_secs(300))
         .user_agent("MatrixGram updater")
         .build()
@@ -290,10 +293,16 @@ async fn check_android(
 ) -> Result<Option<(Available, AndroidAsset)>, String> {
     let response = client()?
         .get(config.endpoint())
-        .timeout(Duration::from_secs(30))
+        .timeout(CHECK_TIMEOUT)
         .send()
         .await
-        .map_err(|_| "Не удалось проверить обновления")?;
+        .map_err(|error| {
+            if error.is_timeout() {
+                "GitHub не ответил вовремя. Проверьте подключение и повторите проверку."
+            } else {
+                "Не удалось подключиться к GitHub. Проверьте подключение и повторите проверку."
+            }
+        })?;
     let bytes = limited(response, 512 * 1024, None).await?;
     #[derive(serde::Deserialize)]
     struct Manifest {

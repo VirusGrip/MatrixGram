@@ -768,6 +768,7 @@ async fn request_notifications() -> Result<bool, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    matrixgram_core::install_tls();
     let builder = tauri::Builder::default();
     #[cfg(desktop)]
     let builder = builder
