@@ -1,0 +1,109 @@
+{
+  "version": "0.5.14",
+  "releaseUrl": "https://github.com/VirusGrip/MatrixGram/releases/tag/v0.5.14",
+  "publishedAt": "2026-12-14T06:26:18Z",
+  "sourceCommit": "57755100957dda3836e009546b16cad0e9707acd",
+  "workflowCommit": "57755100957dda3836e009546b16cad0e9707acd",
+  "ciBootstrapCommit": "2b7060b9cc35037ede1f08537c6db8860405daae",
+  "workflowRuntimeSourcesEqualTag": true,
+  "releaseWorkflow": "https://github.com/VirusGrip/MatrixGram/actions/runs/49223741732",
+  "checksWorkflow": "https://github.com/VirusGrip/MatrixGram/actions/runs/49223652524",
+  "ciNsisBootstrapCommit": "2b7060b9cc35037ede1f08537c6db8860405daae",
+  "runtimeSourcesMatchCheckedTag": true,
+  "appTagMoved": false,
+  "artifacts": [
+    {
+      "name": "MatrixGram_0.5.14_x64-setup.exe",
+      "bytes": 19723828,
+      "sha256": "8c9deb06bcfa00d765507bf753124a7aedc8e718497bd7d7006b907e88cca8be"
+    },
+    {
+      "name": "MatrixGram-0.5.14-android-arm64.apk",
+      "bytes": 59028088,
+      "sha256": "8f497e65f69646988242e1035c4b51dcc724668a3e4a35fb61685c691bf4019f"
+    },
+    {
+      "name": "MatrixGram-source-0.5.14.zip",
+      "bytes": 6022762,
+      "sha256": "b22a7795c32c4bb22d05774d24848ff6276b67fe66e3eb06408b596dad48ed8f"
+    }
+  ],
+  "verified": [
+    "release checksums",
+    "minisign and signed versions",
+    "source ZIP CRC/config/no signing secrets",
+    "APK CRC/arm64/JNI/TLS/update provider",
+    "original Android certificate",
+    "manifest permissions/version",
+    "anonymous latest manifest endpoint",
+    "Windows payload/version/eight identity resources/helper publisher/PE package identity"
+  ],
+  "fileTransfers": {
+    "clientLimitBytes": 524288000,
+    "serverObservedUploadLimitBytes": 524288000,
+    "serverModified": false,
+    "nativeLoopback500MiBTest": "passed",
+    "liveHomeserverLargeTransferTested": false
+  },
+  "windows": {
+    "architecture": "x64",
+    "updaterSignatureVerified": true,
+    "authenticodeSigned": false,
+    "publishedInstallerExecuted": false,
+    "crossVersionUpdateTested": false,
+    "windows10Tested": false,
+    "osRestartTested": false,
+    "publishedPayloadVerified": true,
+    "packagedResourcesVerified": 8,
+    "helperPublisherVerified": true,
+    "embeddedIdentityVerified": true,
+    "packagedExeSha256": "112f611bc22d706d0c35852abcfbcb1ac6b3b4e03141a7f058fbc366cffde59b"
+  },
+  "android": {
+    "abi": "arm64-v8a",
+    "minSdk": 26,
+    "targetSdk": 36,
+    "versionCode": 5014,
+    "buildProfile": "release",
+    "apkV2SignatureVerified": true,
+    "certificateSha256": "eb07a7521e27b424fc303b88b4eb5a2bb29697e7cb1a5ac17da2e2f24b3a5e87",
+    "runtimeTested": false,
+    "crossVersionUpdateTested": false,
+    "safAndShareOnPhoneTested": false
+  },
+  "checks": {
+    "rustCore": 53,
+    "rustApp": 18,
+    "frontendUnit": 47,
+    "browser": 86,
+    "releaseTools": 2,
+    "loadBrowserScenarios": 2,
+    "loadSqliteScenarios": 1,
+    "loadFile500MiBScenarios": 1,
+    "fmt": "passed",
+    "clippy": "passed",
+    "policy": "passed",
+    "ci": "passed",
+    "localBrowserScenarios": 4,
+    "localNativeCases": 4,
+    "localFullSuiteRepeated": false
+  },
+  "sourceArchive": {
+    "name": "MatrixGram-source-0.5.14.zip",
+    "sha256": "b22a7795c32c4bb22d05774d24848ff6276b67fe66e3eb06408b596dad48ed8f",
+    "bytes": 6022762,
+    "zipCrcVerified": true
+  },
+  "publishedArtifactsExecuted": false,
+  "chatResume": {
+    "nativeMessageNotifications": true,
+    "protectedPreviewIndex": true,
+    "acknowledgedSendSnapshot": true,
+    "jumpToLatest": true,
+    "androidForegroundBridgeVerified": true,
+    "devicePushWhenProcessStopped": false,
+    "installedWindowsTested": false,
+    "physicalAndroidTested": false,
+    "liveServerNotificationTested": false
+  }
+}
